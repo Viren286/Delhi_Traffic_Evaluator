@@ -33,6 +33,29 @@ This project uses a real-world traffic dataset from Kaggle to determine the shor
 
    * The frontend is developed using **Streamlit**, providing a simple and interactive interface for selecting locations and viewing the optimal route.
 
+## Running Locally
+
+```bash
+pip install -r requirements.txt
+streamlit run app.py
+```
+
+The app loads `traffic.csv` from the repo automatically. If it's missing, you can upload any CSV with the same columns (`start_area`, `end_area`, `distance_km`, `average_speed_kmph`, `day_of_week`, `time_of_day`, `weather_condition`, `traffic_density_level`).
+
+### Tests
+
+The routing logic lives in `routing.py`, separate from the Streamlit UI in `app.py`, so it can be tested directly:
+
+```bash
+pip install pytest
+python -m pytest
+```
+
+### Route ranking and fallback
+
+* The alternatives table lists the truly fastest routes in order, using Yen's k-shortest-paths algorithm (`networkx.shortest_simple_paths`).
+* If no route exists under the exact conditions you picked, the app falls back to the condition set that shares the most of your choices (day, traffic, time, weather), and then to the fastest route among those.
+
 ## Technologies Used
 
 * Python
