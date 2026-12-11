@@ -217,16 +217,26 @@ def path_label(path, id_to_area):
     return " → ".join(id_to_area[n] for n in path)
 
 
-def find_best_available_graph(graphs, source, target):
+def conditions_matched(key, requested_key):
+    """How many of the four trip conditions two graph keys share."""
+    return sum(a == b for a, b in zip(key, requested_key))
+
+
+def find_best_available_graph(graphs, source, target, requested_key=None):
     """
     Scan every condition-graph for one that actually contains a path
-    between source and target. Returns the graph/key whose shortest
-    path is shortest overall, so there is always a route to show even
+    between source and target, so there is always a route to show even
     if the exact selected conditions have no data or no connectivity.
+
+    Graphs are ranked by how many conditions they share with the ones the
+    user asked for (most first), then by shortest travel time. Without this,
+    the fallback always picked the fastest conditions overall (e.g. a clear,
+    low-traffic night), which says little about the trip the user asked for.
+
     Returns (key, G, shortest_path, shortest_time) or (None, None, None, None)
     if no graph connects the two areas at all.
     """
-    best = None  # (time, key, G, path)
+    best = None  # (rank, key, G, path, time)
     for key, G in graphs.items():
         if source not in G or target not in G:
             continue
@@ -235,26 +245,34 @@ def find_best_available_graph(graphs, source, target):
         except nx.NetworkXNoPath:
             continue
         t = path_total_time(G, p)
-        if best is None or t < best[0]:
-            best = (t, key, G, p)
+        matched = conditions_matched(key, requested_key) if requested_key else 0
+        rank = (-matched, t)
+        if best is None or rank < best[0]:
+            best = (rank, key, G, p, t)
     if best is None:
         return None, None, None, None
-    _, key, G, p = best
-    return key, G, p, path_total_time(G, p)
+    _, key, G, p, t = best
+    return key, G, p, t
 
 
-def find_all_paths(G, source, target, max_paths=25, cutoff=None):
-    """Return up to max_paths simple paths, sorted by total time."""
+def find_all_paths(G, source, target, max_paths=25):
+    """
+    Return the max_paths fastest simple paths, in order of total time.
+
+    Uses Yen's k-shortest-paths algorithm (nx.shortest_simple_paths), which
+    yields paths in increasing weight order. The previous version enumerated
+    the first 2,000 simple paths in DFS order and sorted those, so on a dense
+    graph the "fastest alternatives" could miss genuinely faster routes.
+    """
     paths = []
     try:
-        for p in nx.all_simple_paths(G, source, target, cutoff=cutoff):
+        for p in nx.shortest_simple_paths(G, source, target, weight="weight"):
             paths.append((p, path_total_time(G, p)))
-            if len(paths) >= 2000:  # safety cap on search itself
+            if len(paths) >= max_paths:
                 break
-    except nx.NodeNotFound:
+    except (nx.NodeNotFound, nx.NetworkXNoPath):
         return []
-    paths.sort(key=lambda x: x[1])
-    return paths[:max_paths]
+    return paths
 
 
 CYAN_PALETTE = [
@@ -312,14 +330,26 @@ st.caption(
 # =====================================================
 # DATA SOURCE
 # =====================================================
-default_path = "trips.csv"
+# The repo ships its dataset as traffic.csv; trips.csv is still accepted.
+# Paths are resolved next to this file so `streamlit run` works from any folder.
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
+DATA_CANDIDATES = ["traffic.csv", "trips.csv"]
 df = None
 
-if os.path.exists(default_path):
+default_path = next(
+    (
+        os.path.join(APP_DIR, name)
+        for name in DATA_CANDIDATES
+        if os.path.exists(os.path.join(APP_DIR, name))
+    ),
+    None,
+)
+
+if default_path:
     df = load_data(default_path)
 else:
-    st.info("No `trips.csv` found next to the app — upload your dataset to begin.")
-    uploaded = st.file_uploader("Upload trips.csv", type=["csv"])
+    st.info("No `traffic.csv` found next to the app — upload your dataset to begin.")
+    uploaded = st.file_uploader("Upload a trips CSV", type=["csv"])
     if uploaded is not None:
         df = load_data(uploaded)
 
@@ -363,7 +393,7 @@ with st.sidebar:
 
     st.markdown("---")
     max_paths_to_show = st.slider("Max alternative paths to list", 1, 50, 15)
-    find_clicked = st.button("🔍 Find Routes", use_container_width=True)
+    find_clicked = st.button("🔍 Find Routes", width="stretch")
 
 st.markdown(
     f"**Graph vertices:** {len(area_to_id)} areas &nbsp;|&nbsp; "
@@ -396,7 +426,9 @@ if find_clicked:
     # No graph for these exact conditions, or no path in that graph
     # -> fall back to whichever available graph connects the two areas.
     if shortest is None:
-        fb_key, fb_G, fb_path, fb_time = find_best_available_graph(graphs, u, v)
+        fb_key, fb_G, fb_path, fb_time = find_best_available_graph(
+            graphs, u, v, requested_key=key
+        )
         if fb_G is not None:
             fallback_used = True
             used_key = fb_key
@@ -468,7 +500,7 @@ if results:
                 for i, (p, t) in enumerate(results["all_paths"])
             ]
             st.dataframe(
-                pd.DataFrame(table_rows), use_container_width=True, hide_index=True
+                pd.DataFrame(table_rows), width="stretch", hide_index=True
             )
 
             st.markdown("### 🥧 Visualize a Path's Time Breakdown")
@@ -488,6 +520,6 @@ if results:
                     id_to_area,
                     title=f"Time share by segment — {path_label(chosen_path, id_to_area)}",
                 )
-                st.pyplot(fig, use_container_width=False)
+                st.pyplot(fig, width="content")
 else:
     st.info("Set your trip conditions in the sidebar and click **Find Routes** to begin.")
